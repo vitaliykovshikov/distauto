@@ -1,13 +1,18 @@
 // ==========================================
-// УКРКРАФТ | Версія: v1.4.2 (контроль RAM і потокові звіти)
-// Автоматика ректифікації: ESP32 + DS18B20 + Реле (НВ клапан) + OLED + Bluetooth + OTA
+// УКРКРАФТ | Версія: v1.4.3 (тест клапана, полярність реле в NVS; Bluetooth вимкнено за замовчуванням)
+// Автоматика ректифікації: ESP32 + DS18B20 + Реле (НВ клапан) + OLED + OTA (Bluetooth опційно: DISTAUTO_ENABLE_BT 1)
 // Wi-Fi: мережа "Kolona" (пароль: 12345678) -> http://192.168.4.1
-// Bluetooth: "ESP32_Kolona"
+// Bluetooth (лише якщо DISTAUTO_ENABLE_BT=1): "ESP32_Kolona"
 // ==========================================
 
 // Set to 0 for a USB-flashed diagnostic build without the ElegantOTA library.
 #ifndef DISTAUTO_ENABLE_OTA
 #define DISTAUTO_ENABLE_OTA 1
+#endif
+
+// Bluetooth Classic додає ~700 КБ flash і десятки КБ RAM. За замовчуванням вимкнено.
+#ifndef DISTAUTO_ENABLE_BT
+#define DISTAUTO_ENABLE_BT 0
 #endif
 
 #include <WiFi.h>
@@ -22,18 +27,21 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#if DISTAUTO_ENABLE_BT
 #include "BluetoothSerial.h"
+#endif
 #include <stdlib.h>
 #include <ctype.h>
 #ifndef DISTAUTO_SIMULATOR
 #include <esp_system.h>
 #endif
 
+#if DISTAUTO_ENABLE_BT
 #if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED)
 #error Bluetooth is not enabled! Please run `make menuconfig` to enable it
 #endif
-
 BluetoothSerial SerialBT;
+#endif
 
 // ---------- Wi-Fi ----------
 const char* AP_SSID = "Kolona";
@@ -55,7 +63,7 @@ const unsigned long REDUCE_HOLD_MS = 60000UL;
 const float MIN_RATE_FACTOR = 0.4f;
 
 // ---------- Типи ----------
-enum Mode  { M_IDLE, M_MANUAL, M_AUTO, M_CALIB, M_STARTSTOP, M_SS };
+enum Mode  { M_IDLE, M_MANUAL, M_AUTO, M_CALIB, M_STARTSTOP, M_SS, M_TEST };
 enum Phase { PH_NONE, PH_WARMUP, PH_HEADS, PH_STAB, PH_BODY, PH_DONE, PH_ABORT, PH_SPIT, PH_DRIP, PH_STREAM, PH_TAILS };
 
 struct Plan {
@@ -124,12 +132,22 @@ void recipeLoop(unsigned long now);
 void applyRecipePhase(Phase p);
 void logPhaseChange();
 
-// ---------- Керування реле (Active-LOW модуль + НВ клапан 220В) ----------
-// HIGH на IN -> реле вимкнене -> в розетці 0В -> НВ клапан ВІДКРИТИЙ
-// LOW на IN  -> реле увімкнене -> в розетці 220В -> НВ клапан ЗАКРИТИЙ
+// ---------- Керування реле (НВ клапан) ----------
+// Рівень на піні реле, коли напруга на клапан ПОДАЄТЬСЯ (НВ клапан ЗАКРИТИЙ).
+// Типовий модуль реле Active-LOW: LOW -> реле увімкнене -> 220 В -> клапан закритий;
+//                                 HIGH -> реле вимкнене -> 0 В -> клапан відкритий.
+// Рівень можна змінити без перепрошивки: вебінтерфейс -> «Тест клапана» (зберігається в NVS).
+#ifndef VALVE_CLOSED_LEVEL
+#define VALVE_CLOSED_LEVEL LOW
+#endif
+int valveClosedLevel = VALVE_CLOSED_LEVEL;
+int relayPinLevel = -1;
+bool testVoltageOn = false;
+int valveOpenLevel() { return valveClosedLevel == HIGH ? LOW : HIGH; }
+void setRelay(int level) { relayPinLevel = level; digitalWrite(PIN_RELAY, level); }
 void valveOpen() {
   if (!valveIsOpen) { valveIsOpen = true; openedAt = millis(); }
-  digitalWrite(PIN_RELAY, HIGH);  
+  setRelay(valveOpenLevel());
 }
 void valveClose() {
   if (valveIsOpen) {
@@ -138,7 +156,7 @@ void valveClose() {
     accountRun(ml);
     valveIsOpen = false;
   }
-  digitalWrite(PIN_RELAY, LOW); 
+  setRelay(valveClosedLevel);
 }
 
 float deliveredNow() {
@@ -147,20 +165,6 @@ float deliveredNow() {
 
 void setStatus(const String& ua, const char* en) { statusText = ua; statusShort = en; }
 void bootLog(const char* message) { Serial.printf("[BOOT] %s\n",message);Serial.flush(); }
-void logMemory(const char* context) {
-#ifndef DISTAUTO_SIMULATOR
-  Serial.printf("[MEM] %s uptime=%lu ms free=%lu min=%lu largest=%lu bytes\n",context,millis(),
-    (unsigned long)ESP.getFreeHeap(),(unsigned long)ESP.getMinFreeHeap(),(unsigned long)ESP.getMaxAllocHeap());
-#endif
-}
-void pollMemory(unsigned long now) {
-#ifndef DISTAUTO_SIMULATOR
-  static unsigned long last=0;
-  if(now-last<10000UL)return;
-  last=now;logMemory("periodic");
-  Serial.printf("[NET] AP clients=%u\n",(unsigned int)WiFi.softAPgetStationNum());
-#endif
-}
 const char* b(bool v) { return v ? "true" : "false"; }
 unsigned long holdMaxMs() { return holdMaxMin * 60000UL; }
 
@@ -435,13 +439,13 @@ void handleStatus() {
   char tbuf[16], rbuf[16];
   if (isnan(temperature)) strcpy(tbuf, "null"); else snprintf(tbuf, sizeof(tbuf), "%.2f", temperature);
   if (isnan(tRef)) strcpy(rbuf, "null"); else snprintf(rbuf, sizeof(rbuf), "%.2f", tRef);
-  const char* modeS = mode==M_STARTSTOP?"STARTSTOP":mode==M_SS?"SS":(mode == M_IDLE) ? "IDLE" : (mode == M_MANUAL ? "MANUAL" : (mode == M_AUTO ? "AUTO" : "CALIB"));
+  const char* modeS = mode==M_TEST?"TEST":mode==M_STARTSTOP?"STARTSTOP":mode==M_SS?"SS":(mode == M_IDLE) ? "IDLE" : (mode == M_MANUAL ? "MANUAL" : (mode == M_AUTO ? "AUTO" : "CALIB"));
   bool needSwap = (mode == M_AUTO && phase == PH_STAB && !swapConfirmed);
   snprintf(buf, sizeof(buf),
-    R"JSON({"temp":%s,"status":"%s","info":"%s","mode":"%s","phase":"%s","valve":%s,"manualStop":%s,"needSwap":%s,"planValid":%s,"tRef":%s,"tSet":%.1f,"tHyst":%.1f,"tAlarm":%.1f,"period":%.1f,"open":%.1f,"flow":%.4f,"recipe":%s,"manualProfile":%d,"rate":%.2f,"stageAwaiting":%s,"stageDecision":%lu,"nextProfile":%d,"extraHeads":%s})JSON",
+    R"JSON({"temp":%s,"status":"%s","info":"%s","mode":"%s","phase":"%s","valve":%s,"manualStop":%s,"needSwap":%s,"planValid":%s,"tRef":%s,"tSet":%.1f,"tHyst":%.1f,"tAlarm":%.1f,"period":%.1f,"open":%.1f,"flow":%.4f,"recipe":%s,"manualProfile":%d,"rate":%.2f,"stageAwaiting":%s,"stageDecision":%lu,"nextProfile":%d,"extraHeads":%s,"relayPin":%d,"voltageLevel":%d,"voltageOn":%s})JSON",
     tbuf, statusText.c_str(), infoText, modeS, phaseName(),
     b(valveIsOpen), b(manualStop), b(needSwap), b(plan.valid), rbuf,
-    tSet, tHyst, tAlarm, periodMs / 1000.0, openMs / 1000.0, flowMlS,b(headsRecipe),manualProfile,currentRate(),b(stageAwaiting),stageDecisionId,nextStageProfile(),b(recipeExtraHeads));
+    tSet, tHyst, tAlarm, periodMs / 1000.0, openMs / 1000.0, flowMlS,b(headsRecipe),manualProfile,currentRate(),b(stageAwaiting),stageDecisionId,nextStageProfile(),b(recipeExtraHeads),relayPinLevel,valveClosedLevel,b(relayPinLevel==valveClosedLevel));
   server.send(200, "application/json; charset=utf-8", buf);
 }
 
@@ -555,6 +559,34 @@ void handleCalibSave() {
   }
 }
 
+// ---------- Тест клапана ----------
+// /relay/test?state=off — зняти напругу з клапана; state=on — подати; state=end — завершити тест.
+// Під час тесту автоматика реле не перемикає; датчик і аварійна температура не потрібні.
+void handleRelayTest() {
+  String st = server.arg("state");
+  if (st == "end") {
+    if (mode == M_TEST) { mode = M_IDLE; if (idleValveClosed) valveClose(); else valveOpen(); oledInfo[0] = 0; infoText[0] = 0; }
+    server.send(200, "text/plain; charset=utf-8", "Тест завершено: реле повернуто у стан очікування"); return;
+  }
+  if (st != "off" && st != "on") { server.send(400, "text/plain", "state: off|on|end"); return; }
+  if (mode != M_IDLE && mode != M_TEST) { server.send(409, "text/plain; charset=utf-8", "Спочатку зупиніть поточний процес"); return; }
+  mode = M_TEST;
+  testVoltageOn = st == "on";
+  if (testVoltageOn) valveClose(); else valveOpen();
+  server.send(200, "text/plain; charset=utf-8", testVoltageOn ? "ТЕСТ: напругу подано" : "ТЕСТ: напругу знято");
+}
+// /relay/polarity?level=LOW|HIGH — рівень піна, при якому на клапан подається напруга.
+void handleRelayPolarity() {
+  String lv = server.arg("level");
+  if (lv != "LOW" && lv != "HIGH") { server.send(400, "text/plain", "level: LOW|HIGH"); return; }
+  if (mode != M_IDLE && mode != M_TEST) { server.send(409, "text/plain; charset=utf-8", "Спочатку зупиніть поточний процес"); return; }
+  valveClosedLevel = lv == "HIGH" ? HIGH : LOW;
+  prefs.putULong("relayOn", (unsigned long)valveClosedLevel);
+  if (mode == M_TEST) { if (testVoltageOn) valveClose(); else valveOpen(); }
+  else { if (idleValveClosed) valveClose(); else valveOpen(); }
+  server.send(200, "text/plain; charset=utf-8", "Збережено");
+}
+
 void readTemperature() {
   unsigned long now = millis();
   if (!conversionPending && now - lastRequest >= 1000) {
@@ -572,23 +604,26 @@ void readTemperature() {
 }
 
 void setup() {
-  pinMode(PIN_RELAY, OUTPUT);
-  digitalWrite(PIN_RELAY, HIGH); // Старт в режимі очікування: реле вимкнене (0В), клапан відкритий
-  valveIsOpen = true;
-
   Serial.begin(115200);
-  bootLog("UKRKRAFT v1.4.2 starting");
+  bootLog("UKRKRAFT v1.4.3 starting");
   Serial.printf("[BOOT] ElegantOTA: %s\n",DISTAUTO_ENABLE_OTA?"enabled":"DISABLED (diagnostic build)");
 #ifndef DISTAUTO_SIMULATOR
   Serial.printf("[BOOT] reset=%d, flash=%lu bytes, heap=%lu bytes\n",(int)esp_reset_reason(),(unsigned long)ESP.getFlashChipSize(),(unsigned long)ESP.getFreeHeap());
 #endif
+#if DISTAUTO_ENABLE_BT
   bootLog("Bluetooth init: ESP32_Kolona");
-  logMemory("before Bluetooth");
   bootLog(static_cast<bool>(SerialBT.begin("ESP32_Kolona"))?"Bluetooth OK":"Bluetooth FAILED (continuing)");
-  logMemory("after Bluetooth");
+#else
+  bootLog("Bluetooth disabled (DISTAUTO_ENABLE_BT=0)");
+#endif
 
   bootLog("Preferences init");
   bootLog(prefs.begin("col", false)?"Preferences OK":"Preferences FAILED (using defaults)");
+  valveClosedLevel = prefs.getULong("relayOn", (unsigned long)valveClosedLevel) == HIGH ? HIGH : LOW;
+  pinMode(PIN_RELAY, OUTPUT);
+  setRelay(valveOpenLevel()); // Старт в режимі очікування: напруги немає, клапан відкритий
+  valveIsOpen = true;
+  Serial.printf("[BOOT] relay: voltage ON at pin %s\n", valveClosedLevel == HIGH ? "HIGH" : "LOW");
   tSet     = prefs.getFloat("tSet", tSet);
   tHyst    = prefs.getFloat("tHyst", tHyst);
   tAlarm   = prefs.getFloat("tAlarm", tAlarm);
@@ -628,6 +663,8 @@ void setup() {
   server.on("/auto/end", HTTP_POST, handleAutoEnd);
   server.on("/calib/test", handleCalibTest);
   server.on("/calib/save", handleCalibSave);
+  server.on("/relay/test", HTTP_POST, handleRelayTest);
+  server.on("/relay/polarity", HTTP_POST, handleRelayPolarity);
 
 #if DISTAUTO_ENABLE_OTA
   bootLog("ElegantOTA init");
@@ -637,14 +674,12 @@ void setup() {
   bootLog("HTTP server init");
   server.begin();
   bootLog("HTTP begin returned; setup complete");
-  logMemory("setup complete");
 
   lastGoodRead = millis();
   cycleStart = millis();
 }
 
 void loop() {
-  pollMemory(millis());
   server.handleClient();
 #if DISTAUTO_ENABLE_OTA
   ElegantOTA.loop();
@@ -656,12 +691,28 @@ void loop() {
   recordRunSample(now);
   updateDisplay();
 
+#if DISTAUTO_ENABLE_BT
   static unsigned long lastBt = 0;
   if (SerialBT.hasClient() && now - lastBt > 2000) {
     lastBt = now;
     SerialBT.printf("Temp: %.2f C | Status: %s | Valve: %s\n", temperature, statusShort, valveIsOpen ? "OPEN" : "CLOSED");
   }
+#endif
+#ifndef DISTAUTO_SIMULATOR
+  static unsigned long lastHeapLog = 0;
+  if (now - lastHeapLog > 30000UL) {
+    lastHeapLog = now;
+    Serial.printf("[HEAP] free=%lu min=%lu maxBlock=%lu\n",(unsigned long)ESP.getFreeHeap(),(unsigned long)ESP.getMinFreeHeap(),(unsigned long)ESP.getMaxAllocHeap());
+  }
+#endif
 
+  if (mode == M_TEST) {
+    if (testVoltageOn) valveClose(); else valveOpen();
+    setStatus(testVoltageOn ? "ТЕСТ: напругу на клапан подано" : "ТЕСТ: напругу з клапана знято", "TEST");
+    snprintf(infoText, sizeof(infoText), "Пін GPIO%d = %s", PIN_RELAY, relayPinLevel == HIGH ? "HIGH" : "LOW");
+    strcpy(oledInfo, testVoltageOn ? "test: 220V ON" : "test: 220V OFF");
+    return;
+  }
   if (mode == M_IDLE || mode == M_CALIB) {
     if (mode == M_IDLE) { if (idleValveClosed) valveClose(); else valveOpen(); }
     setStatus("ГОТОВО: очікування", "IDLE");

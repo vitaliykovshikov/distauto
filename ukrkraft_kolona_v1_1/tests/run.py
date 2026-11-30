@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix="ukrkraft-tests-") as folder:
                  "DallasTemperature", "esp_task_wdt", "Wire", "Adafruit_GFX",
                  "Adafruit_SSD1306", "BluetoothSerial"):
         (temp / f"{name}.h").write_text('#include "stubs.h"\n')
-    for name in ("auto_test", "features_test", "modes_test", "stream_test"):
+    for name in ("auto_test", "features_test", "modes_test", "stream_test", "relay_test"):
         binary = temp / name
         subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Wno-unused-parameter",
                     "-I", str(temp), "-I", str(root / "host"),
