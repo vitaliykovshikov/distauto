@@ -20,6 +20,7 @@ using std::isnan;
 #define HTTP_POST 1
 #define HTTP_GET 2
 #define HTTP_ANY 0
+#define CONTENT_LENGTH_UNKNOWN ((size_t)-1)
 #define SSD1306_WHITE 1
 #define SSD1306_SWITCHCAPVCC 1
 #define DEVICE_DISCONNECTED_C -127
@@ -67,15 +68,25 @@ struct WebServer {
   int code=0;
   String response;
   String contentType;
+  size_t maxChunk=0,chunkCount=0;
+  bool chunked=false,terminated=false;
   std::map<std::string,std::pair<int,void(*)()>> routes;
   WebServer(int){}
   String arg(const char* name){return args[name];}
   void send(int c,const char* type,String body){code=c;response=body;contentType=type;}
   void send_P(int c,const char* type,const char* body){send(c,type,body);}
+  void setContentLength(size_t value){chunked=value==CONTENT_LENGTH_UNKNOWN;}
+  void sendContent(const char* text,size_t length){
+    maxChunk=std::max(maxChunk,length);chunkCount++;
+    if(!length){terminated=true;return;}
+    response.s.append(text,length);
+  }
+  void sendContent(const String& text){sendContent(text.c_str(),text.length());}
   void sendHeader(const char*,String){}
   void on(const char* path,void(*fn)()){routes[path]={HTTP_ANY,fn};}
   void on(const char* path,int method,void(*fn)()){routes[path]={method,fn};}
   void dispatch(const char* path,int method){
+    chunked=false;terminated=false;maxChunk=0;chunkCount=0;
     auto it=routes.find(path);
     if(it==routes.end()){send(404,"text/plain","Not found");return;}
     if(it->second.first!=HTTP_ANY && it->second.first!=method){send(405,"text/plain","Method not allowed");return;}

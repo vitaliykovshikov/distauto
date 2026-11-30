@@ -1,5 +1,5 @@
 // ==========================================
-// УКРКРАФТ | Версія: v1.4.1 (діагностика запуску)
+// УКРКРАФТ | Версія: v1.4.2 (контроль RAM і потокові звіти)
 // Автоматика ректифікації: ESP32 + DS18B20 + Реле (НВ клапан) + OLED + Bluetooth + OTA
 // Wi-Fi: мережа "Kolona" (пароль: 12345678) -> http://192.168.4.1
 // Bluetooth: "ESP32_Kolona"
@@ -147,6 +147,20 @@ float deliveredNow() {
 
 void setStatus(const String& ua, const char* en) { statusText = ua; statusShort = en; }
 void bootLog(const char* message) { Serial.printf("[BOOT] %s\n",message);Serial.flush(); }
+void logMemory(const char* context) {
+#ifndef DISTAUTO_SIMULATOR
+  Serial.printf("[MEM] %s uptime=%lu ms free=%lu min=%lu largest=%lu bytes\n",context,millis(),
+    (unsigned long)ESP.getFreeHeap(),(unsigned long)ESP.getMinFreeHeap(),(unsigned long)ESP.getMaxAllocHeap());
+#endif
+}
+void pollMemory(unsigned long now) {
+#ifndef DISTAUTO_SIMULATOR
+  static unsigned long last=0;
+  if(now-last<10000UL)return;
+  last=now;logMemory("periodic");
+  Serial.printf("[NET] AP clients=%u\n",(unsigned int)WiFi.softAPgetStationNum());
+#endif
+}
 const char* b(bool v) { return v ? "true" : "false"; }
 unsigned long holdMaxMs() { return holdMaxMin * 60000UL; }
 
@@ -563,13 +577,15 @@ void setup() {
   valveIsOpen = true;
 
   Serial.begin(115200);
-  bootLog("UKRKRAFT v1.4.1 starting");
+  bootLog("UKRKRAFT v1.4.2 starting");
   Serial.printf("[BOOT] ElegantOTA: %s\n",DISTAUTO_ENABLE_OTA?"enabled":"DISABLED (diagnostic build)");
 #ifndef DISTAUTO_SIMULATOR
   Serial.printf("[BOOT] reset=%d, flash=%lu bytes, heap=%lu bytes\n",(int)esp_reset_reason(),(unsigned long)ESP.getFlashChipSize(),(unsigned long)ESP.getFreeHeap());
 #endif
   bootLog("Bluetooth init: ESP32_Kolona");
+  logMemory("before Bluetooth");
   bootLog(static_cast<bool>(SerialBT.begin("ESP32_Kolona"))?"Bluetooth OK":"Bluetooth FAILED (continuing)");
+  logMemory("after Bluetooth");
 
   bootLog("Preferences init");
   bootLog(prefs.begin("col", false)?"Preferences OK":"Preferences FAILED (using defaults)");
@@ -621,12 +637,14 @@ void setup() {
   bootLog("HTTP server init");
   server.begin();
   bootLog("HTTP begin returned; setup complete");
+  logMemory("setup complete");
 
   lastGoodRead = millis();
   cycleStart = millis();
 }
 
 void loop() {
+  pollMemory(millis());
   server.handleClient();
 #if DISTAUTO_ENABLE_OTA
   ElegantOTA.loop();

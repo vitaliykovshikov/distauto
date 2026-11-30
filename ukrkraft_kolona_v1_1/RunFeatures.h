@@ -193,25 +193,42 @@ void endRun(const char* result){
   recordRunSample(millis(),true);run.duration=millis()-run.start;run.result=result;run.active=false;
   queueHistory(String("#summary,")+runSummary()+"\n");flushHistory();historyWriting=false;
 }
+// Keep the complete response out of the device heap, including for a full graph.
+class ReportStream {
+  char buffer[768];size_t used=0;
+public:
+  void flush(){if(used){server.sendContent(buffer,used);used=0;}}
+  void add(const char* p,size_t remaining){
+    while(remaining){
+      size_t n=std::min(remaining,sizeof(buffer)-used);
+      memcpy(buffer+used,p,n);used+=n;p+=n;remaining-=n;
+      if(used==sizeof(buffer))flush();
+    }
+  }
+  void add(const String& text){add(text.c_str(),text.length());}
+  void finish(){flush();server.sendContent("");}
+};
 void handleReport(){
   if(!run.exists){server.send(200,"application/json","{\"exists\":false}");return;}
-  String out=String("{\"exists\":true,\"meta\":")+runMeta()+",\"summary\":"+runSummary()+",\"sampleIntervalSeconds\":"+
-    String(run.traceInterval/1000UL)+",\"samples\":[";
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"application/json; charset=utf-8","");
+  ReportStream out;
+  out.add(String("{\"exists\":true,\"meta\":")+runMeta()+",\"summary\":"+runSummary()+",\"sampleIntervalSeconds\":"+
+    String(run.traceInterval/1000UL)+",\"samples\":[");
   for(int i=0;i<run.count;i++){
-    if(i)out+=',';TracePoint &p=run.points[i];
-    out+=String("[")+String((unsigned long)p.seconds)+","+num(p.temp)+","+quote(phaseCode((Phase)p.phase))+","+num(p.rate)+","+(p.valve?"true":"false")+","+num(p.ml)+"]";
+    if(i)out.add(",");TracePoint &p=run.points[i];
+    out.add(String("[")+String((unsigned long)p.seconds)+","+num(p.temp)+","+quote(phaseCode((Phase)p.phase))+","+num(p.rate)+","+(p.valve?"true":"false")+","+num(p.ml)+"]");
   }
-  out+="]}";server.send(200,"application/json; charset=utf-8",out);
+  out.add("]}");out.finish();
 }
 void handleReportCsv(){
   if(!run.exists){server.send(404,"text/plain","No run");return;}
-  String out=String("# distauto-run-v1\n#meta,")+runMeta()+"\nelapsed_s,temperature_c,phase,rate_ml_h,valve,delivered_ml\n";
-  for(int i=0;i<run.count;i++){
-    TracePoint &p=run.points[i];out+=String((unsigned long)p.seconds)+","+num(p.temp)+","+phaseCode((Phase)p.phase)+","+num(p.rate)+","+(p.valve?"1":"0")+","+num(p.ml)+"\n";
-  }
-  out+=String("#summary,")+runSummary()+"\n";
   server.sendHeader("Content-Disposition","attachment; filename=distauto-current.csv");
-  server.send(200,"text/csv; charset=utf-8",out);
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"text/csv; charset=utf-8","");
+  ReportStream out;out.add(String("# distauto-run-v1\n#meta,")+runMeta()+"\nelapsed_s,temperature_c,phase,rate_ml_h,valve,delivered_ml\n");
+  for(int i=0;i<run.count;i++){
+    TracePoint &p=run.points[i];out.add(String((unsigned long)p.seconds)+","+num(p.temp)+","+phaseCode((Phase)p.phase)+","+num(p.rate)+","+(p.valve?"1":"0")+","+num(p.ml)+"\n");
+  }
+  out.add(String("#summary,")+runSummary()+"\n");out.finish();
 }
 void applyRecipePhase(Phase p){
   int i=p==PH_SPIT?0:p==PH_DRIP?1:2;phaseRate=recipeRates[i];
@@ -466,30 +483,47 @@ void handleHistoryInit(){
   server.send(409,"text/plain","History is disabled in the simulator");
 #endif
 }
+#ifndef DISTAUTO_SIMULATOR
+bool readHistoryLine(File& file,String& line,size_t limit){
+  line="";
+  while(file.available()){
+    int c=file.read();if(c<0)return false;
+    if(c=='\n')return true;
+    if(line.length()>=limit)return false;
+    if(!line.concat((char)c))return false;
+  }
+  return false;
+}
+#endif
 void handleHistoryList(){
 #ifndef DISTAUTO_SIMULATOR
-  std::vector<unsigned long> ids;
+  unsigned long before=historyId();
+  std::vector<unsigned long> ids;ids.reserve(51);
   if(historyReady){
     File dir=LittleFS.open("/history");File file=dir.openNextFile();
     while(file){
       unsigned long id=0;char tail=0;
       const char* name=strrchr(file.name(),'/');name=name?name+1:file.name();
-      if(sscanf(name,"run-%lu.csv%c",&id,&tail)==1)ids.push_back(id);
+      if(sscanf(name,"run-%lu.csv%c",&id,&tail)==1&&(!before||id<before)){
+        ids.push_back(id);std::sort(ids.rbegin(),ids.rend());
+        if(ids.size()>50)ids.pop_back();
+      }
       file.close();file=dir.openNextFile();
     }
   }
-  std::sort(ids.rbegin(),ids.rend());String out="[";bool first=true;
-  unsigned long before=historyId();int shown=0;
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"application/json; charset=utf-8","");
+  ReportStream out;out.add("[");bool first=true;
   for(unsigned long id:ids){
-    if(before&&id>=before)continue;if(shown++>=50)break;
     String path=String("/history/run-")+String(id)+".csv";File file=LittleFS.open(path.c_str());
     if(!file)continue;
-    unsigned long size=file.size();file.readStringUntil('\n');String meta=file.readStringUntil('\n');file.close();
-    if(!meta.startsWith("#meta,"))continue;
-    if(!first)out+=',';first=false;
-    out+=String("{\"id\":")+String(id)+",\"bytes\":"+String(size)+",\"meta\":"+meta.substring(6)+"}";
+    unsigned long size=file.size();String line,meta;
+    bool complete=readHistoryLine(file,line,64)&&readHistoryLine(file,meta,4096);file.close();
+    if(!complete||!meta.startsWith("#meta,"))continue;
+    if(!first)out.add(",");first=false;
+    out.add(String("{\"id\":")+String(id)+",\"bytes\":"+String(size)+",\"meta\":");
+    out.add(meta.c_str()+6,meta.length()-6);out.add("}");
   }
-  server.send(200,"application/json; charset=utf-8",out+"]");
+  out.add("]");out.finish();
 #else
   server.send(200,"application/json","[]");
 #endif
