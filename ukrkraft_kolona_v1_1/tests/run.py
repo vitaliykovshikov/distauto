@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix="ukrkraft-tests-") as folder:
                  "DallasTemperature", "esp_task_wdt", "Wire", "Adafruit_GFX",
                  "Adafruit_SSD1306", "BluetoothSerial"):
         (temp / f"{name}.h").write_text('#include "stubs.h"\n')
-    for name in ("auto_test", "features_test", "modes_test", "stream_test", "relay_test"):
+    for name in ("startstop_test", "stream_test", "relay_test"):
         binary = temp / name
         subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Wno-unused-parameter",
                     "-I", str(temp), "-I", str(root / "host"),
@@ -29,11 +29,11 @@ with tempfile.TemporaryDirectory(prefix="ukrkraft-tests-") as folder:
             assert len(report["samples"]) == 600
             assert report["meta"]["id"] == 42 and '\n' in report["meta"]["label"]
             assert report["samples"][0] == [864000, 78.3, "BODY", 4000, True, 100000]
-            assert report["samples"][-1] == [866995, 78.3, "TAILS", 4000, False, 100599]
+            assert report["samples"][-1] == [866995, 78.3, "BODY", 4000, False, 100599]
             records = list(csv.reader(io.StringIO('\n'.join(line for line in exported.splitlines() if re.match(r"\d+,", line)))))
             assert len(records) == 600 and all(len(row) == 6 for row in records)
             assert records[0] == ['864000', '78.30', 'BODY', '4000.00', '1', '100000.00']
-            assert records[-1] == ['866995', '78.30', 'TAILS', '4000.00', '0', '100599.00']
+            assert records[-1] == ['866995', '78.30', 'BODY', '4000.00', '0', '100599.00']
             meta_line = next(line for line in exported.splitlines() if line.startswith('#meta,'))
             summary_line = next(line for line in exported.splitlines() if line.startswith('#summary,'))
             assert json.loads(meta_line[6:]) == report["meta"]

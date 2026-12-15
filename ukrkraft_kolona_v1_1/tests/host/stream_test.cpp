@@ -12,9 +12,9 @@ int main(){
  request("/report");assert(server.response==String("{\"exists\":false}")&&!server.chunked);
  static_assert(sizeof(TracePoint)==20,"Recheck device trace memory estimate");
  run.exists=true;run.active=false;run.id=42;run.duration=90000000;
- run.date="2026-11-30T10:00:00.000Z";run.label="Тест \"звіт\"\nновий рядок";run.kind="manual";
+ run.date="2026-11-30T10:00:00.000Z";run.label="Тест \"звіт\"\nновий рядок";
  run.config=configJson();run.result="completed";run.count=TRACE_MAX;run.ml=100599;
- for(int i=0;i<TRACE_MAX;i++)run.points[i]={(uint32_t)(864000+i*5),78.3f,4000,(float)(100000+i),(uint8_t)(i%2?PH_TAILS:PH_BODY),i%2==0};
+ for(int i=0;i<TRACE_MAX;i++)run.points[i]={(uint32_t)(864000+i*5),78.3f,4000,(float)(100000+i),i%2==0};
  request("/report");checkChunks();assert(server.response.length()>25000);
  std::cout<<server.response.c_str()<<"\n";
  request("/report.csv");checkChunks();assert(server.response.s.find("#summary,")!=std::string::npos);

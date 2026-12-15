@@ -11,7 +11,7 @@ int main(){
  fakeSensorConnected=false;for(int i=0;i<10;i++){fakeNow+=1000;loop();} // test works without the sensor
  assert(mode==M_TEST&&relayLevel==LOW);
  post("/relay/test","state","off");loop();assert(relayLevel==HIGH&&mode==M_TEST);
- post("/manual/start","profile","0");assert(server.code!=200&&mode==M_TEST); // no runs during the test
+ post("/simple/start","date","");assert(server.code!=200&&mode==M_TEST); // no runs during the test
  post("/relay/polarity","level","HIGH");assert(server.code==200&&relayLevel==LOW); // voltage still off, inverted pin
  post("/relay/test","state","on");loop();assert(relayLevel==HIGH);
  post("/relay/test","state","end");loop();assert(mode==M_IDLE&&relayLevel==LOW); // back to idle: voltage off

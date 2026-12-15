@@ -30,10 +30,8 @@ EXPORT const char* sim_response(){return server.response.c_str();}
 EXPORT const char* sim_content_type(){return server.contentType.c_str();}
 EXPORT const char* sim_state(){
   static char buf[400];
-  snprintf(buf,sizeof(buf),R"JSON({"timeMs":%lu,"valve":%s,"phase":"%s","deliveredMl":%.2f,"rate":%.2f,"factor":%.4f,"headsMl":%.2f,"bodyMl":%.2f})JSON",
-    millis(),b(valveIsOpen),phaseName(),
-    run.exists?liveRunMl():0.0f,currentRate(),
-    rateFactor,totalHeads,totalBody);
+  snprintf(buf,sizeof(buf),R"JSON({"timeMs":%lu,"valve":%s,"deliveredMl":%.2f,"rate":%.2f,"factor":%.4f})JSON",
+    millis(),b(valveIsOpen),run.exists?liveRunMl():0.0f,currentRate(),rateFactor);
   return buf;
 }
 }
