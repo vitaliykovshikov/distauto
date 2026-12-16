@@ -7,6 +7,7 @@
 #include <cstdarg>
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 using std::isfinite;
 using std::isnan;
 #define CONFIG_BT_ENABLED 1
