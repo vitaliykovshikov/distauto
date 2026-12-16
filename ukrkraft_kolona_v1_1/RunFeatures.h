@@ -230,7 +230,7 @@ void startStopLoop(unsigned long now){
   snprintf(oledInfo,sizeof(oledInfo),"%.0f ml/h %.0f%%",currentRate(),rateFactor*100);
 }
 void handleFeatures(){
-  String out=String("{\"simulator\":")+b(simulatorBuild())+",\"maxRate\":"+num(controlMaximumRate())+",\"minRate\":"+num(flowMlS*.2f)+
+  String out=String("{\"simulator\":")+b(simulatorBuild())+",\"ota\":"+b(DISTAUTO_ENABLE_OTA&&!simulatorBuild())+",\"maxRate\":"+num(controlMaximumRate())+",\"minRate\":"+num(flowMlS*.2f)+
     ",\"startStop\":"+startStopJson()+",\"historyReady\":"+b(historyReady)+
     ",\"historyLimit\":"+String(historyBudget());
 #ifndef DISTAUTO_SIMULATOR

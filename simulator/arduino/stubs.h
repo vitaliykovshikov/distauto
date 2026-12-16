@@ -117,4 +117,4 @@ struct Adafruit_SSD1306 {
   template<class... T> void printf(const char*,T...){}
 };
 struct WifiStub {bool mode(int){return true;} bool softAP(const char*,const char*){return true;}} inline WiFi;
-struct OTAStub {void begin(WebServer*){} void loop(){}} inline ElegantOTA;
+struct OTAStub {std::function<void()> start;void begin(WebServer*){} void loop(){} void onStart(std::function<void()> f){start=f;}} inline ElegantOTA;

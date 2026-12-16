@@ -45,6 +45,8 @@ int main(){
  start();assert(server.code==400&&mode==M_IDLE);
  fakeSensorConnected=true;temp(78);start();tick(5000);temp(82);assert(!run.active&&mode==M_IDLE&&!valveIsOpen&&run.result==String("перегрів"));
  start();assert(server.code==400);temp(78);
+ // OTA writes flash outside loop(): the run must end with the valve closed first.
+ start();tick(100);assert(valveIsOpen);ElegantOTA.start();assert(!run.active&&mode==M_IDLE&&!valveIsOpen&&relayLevel==LOW&&run.result==String("оновлення прошивки"));
  const char* bad[][2]={{"open","78.5"},{"open","-1"},{"close","82"},{"close","x"},{"rate","4001"},{"rate","-1"},{"decrement","0"},{"decrement","51"},{"decrement",""}};
  for(auto& v:bad){call("/simple/config",settings(v[0],v[1]));assert(server.code==400&&near(startStop.close,78.5f)&&startStop.rate==2000);}
  config("rate","0");start();assert(server.code==400&&mode==M_IDLE);config();

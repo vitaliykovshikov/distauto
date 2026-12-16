@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   build:
+    needs: firmware
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -32,6 +33,11 @@ jobs:
         run: python3 simulator/build.py --emxx .emsdk/upstream/emscripten/em++
       - name: Test WebAssembly simulator
         run: node simulator/smoke_test.mjs
+      - name: Add the compiled firmware for Wi-Fi updates
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware-bin
+          path: dist
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
@@ -57,13 +63,20 @@ jobs:
           arduino-cli core install esp32:esp32@4.0.0
           arduino-cli lib install 'ElegantOTA@4.0.0' 'OneWire@2.3.8' 'DallasTemperature@4.0.6' 'Adafruit GFX Library@1.13.0' 'Adafruit SSD1306@2.5.17'
       - name: Compile real ESP32 firmware with LittleFS and OTA
-        run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs ukrkraft_kolona_v1_1
+        run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir "$RUNNER_TEMP/firmware" ukrkraft_kolona_v1_1
+      - name: Keep the application image only
+        run: cp "$RUNNER_TEMP/firmware/ukrkraft_kolona_v1_1.ino.bin" distauto-firmware.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-bin
+          path: distauto-firmware.bin
+          if-no-files-found: error
       - name: Compile diagnostic ESP32 firmware without ElegantOTA
         run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --build-property compiler.cpp.extra_flags=-DDISTAUTO_ENABLE_OTA=0 ukrkraft_kolona_v1_1
 
   deploy:
     if: github.event_name != 'pull_request'
-    needs: [build, firmware]
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1,5 +1,5 @@
 // ==========================================
-// УКРКРАФТ | Версія: v1.4.3, лише старт-стоп із декрементом (тест клапана, полярність реле в NVS; Bluetooth вимкнено за замовчуванням)
+// УКРКРАФТ | Версія: v1.5, старт-стоп із декрементом, оновлення через Wi-Fi (тест клапана, полярність реле в NVS; Bluetooth вимкнено за замовчуванням)
 // Автоматика ректифікації: ESP32 + DS18B20 + Реле (НВ клапан) + OLED + OTA (Bluetooth опційно: DISTAUTO_ENABLE_BT 1)
 // Wi-Fi: мережа "Kolona" (пароль: 12345678) -> http://192.168.4.1
 // Bluetooth (лише якщо DISTAUTO_ENABLE_BT=1): "ESP32_Kolona"
@@ -181,7 +181,7 @@ void updateDisplay() {
   display.print("Valve: ");
   display.print(valveIsOpen ? "OPEN" : "CLOSED");
   display.setCursor(0, 56);
-  display.print("UKRKRAFT 1.4 ST-STOP");
+  display.print("UKRKRAFT 1.5 ST-STOP");
   display.display();
 }
 
@@ -309,7 +309,7 @@ void readTemperature() {
 
 void setup() {
   Serial.begin(115200);
-  bootLog("UKRKRAFT v1.4.3 start-stop starting");
+  bootLog("UKRKRAFT v1.5 start-stop starting");
   Serial.printf("[BOOT] ElegantOTA: %s\n",DISTAUTO_ENABLE_OTA?"enabled":"DISABLED (diagnostic build)");
 #ifndef DISTAUTO_SIMULATOR
   Serial.printf("[BOOT] reset=%d, flash=%lu bytes, heap=%lu bytes\n",(int)esp_reset_reason(),(unsigned long)ESP.getFlashChipSize(),(unsigned long)ESP.getFreeHeap());
@@ -364,6 +364,8 @@ void setup() {
 #if DISTAUTO_ENABLE_OTA
   bootLog("ElegantOTA init");
   ElegantOTA.begin(&server);
+  // Запис flash зупиняє loop(), тому погін завершується, а клапан закривається ще до нього.
+  ElegantOTA.onStart([]() { endToIdle("оновлення прошивки"); });
   bootLog("ElegantOTA init returned");
 #endif
   bootLog("HTTP server init");
